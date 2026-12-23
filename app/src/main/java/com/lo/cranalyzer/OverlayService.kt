@@ -23,9 +23,13 @@ class OverlayService : Service() {
     private lateinit var overlayView: OverlayView
     private var capture: ScreenCapture? = null
     private var projection: MediaProjection? = null
+
+    @Volatile
+    private var detector: CardDetector? = null
+
+    private val tracker = Tracker()
+    private val engine = Engine()
     private val handler = Handler(Looper.getMainLooper())
-    private val detector = CardDetector()
-    private val engine = Engine(DEFAULT_DECK)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -49,6 +53,14 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         )
         windowManager.addView(overlayView, params)
+
+        Thread {
+            try {
+                detector = CardDetector(applicationContext)
+            } catch (_: Exception) {
+                detector = null
+            }
+        }.start()
 
         val ch = NotificationChannel("cr", "CR Analyzer", NotificationManager.IMPORTANCE_LOW)
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
@@ -88,14 +100,13 @@ class OverlayService : Service() {
     }
 
     private fun analyzeFrame() {
+        val d = detector ?: return
         val bmp = capture?.latest() ?: return
-        val threats = detector.detect(bmp)
-        val field = RectF(
-            detector.fieldLeft, detector.fieldTop,
-            detector.fieldRight, detector.fieldBottom
-        )
-        val advices = engine.analyze(threats, field)
-        overlayView.threats = threats
+        val raw = d.detect(bmp)
+        val tracked = tracker.update(raw)
+        val field = RectF(d.fieldLeft, d.fieldTop, d.fieldRight, d.fieldBottom)
+        val advices = engine.analyze(tracked, field)
+        overlayView.threats = tracked
         overlayView.advice = advices.firstOrNull()
     }
 
