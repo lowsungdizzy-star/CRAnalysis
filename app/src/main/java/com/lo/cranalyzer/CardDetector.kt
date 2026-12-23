@@ -1,114 +1,275 @@
 package com.lo.cranalyzer
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.BitmapFactory
 import android.graphics.RectF
-
-enum class ThreatClass { TANK, SWARM, RANGED, BUILDING, WINCON }
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Core
+import org.opencv.core.Mat
+import org.opencv.core.Scalar
+import org.opencv.imgproc.Imgproc
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
 
 data class DetectedThreat(
-    val rect: RectF,          // нормализованные координаты 0..1
-    val cls: ThreatClass,
-    val color: Int
+    val label: String,
+    val rect: RectF,
+    val color: Int,
+    val score: Float
 )
 
-class CardDetector {
+fun threatColor(label: String): Int = when {
+    label.contains("giant", true) || label.contains("golem", true) ||
+        label.contains("pekka", true) || label.contains("balloon", true) ||
+        label.contains("lava-hound", true) || label.contains("electro-giant", true) ->
+        0xFFFF3B30.toInt()
+    label.contains("hog", true) || label.contains("miner", true) ||
+        label.contains("ram", true) || label.contains("bandit", true) ||
+        label.contains("knight", true) -> 0xFFFF453A.toInt()
+    label.contains("wizard", true) || label.contains("musketeer", true) ||
+        label.contains("archer", true) || label.contains("princess", true) ||
+        label.contains("hunter", true) || label.contains("firecracker", true) ->
+        0xFFFF9500.toInt()
+    label.contains("skeleton", true) || label.contains("goblin", true) ||
+        label.contains("bat", true) || label.contains("minion", true) ||
+        label.contains("spirit", true) -> 0xFFFFCC00.toInt()
+    label.contains("cannon", true) || label.contains("tesla", true) ||
+        label.contains("tombstone", true) || label.contains("tower", true) ||
+        label.contains("x-bow", true) || label.contains("mortar", true) -> 0xFFAF52DE.toInt()
+    else -> 0xFF00C7BE.toInt()
+}
 
-    // Зоны в долях экрана — подстрой под свой девайс при необходимости
+class CardDetector(context: Context) {
+
+    private val templates = mutableListOf<Pair<String, Mat>>()
+
     var fieldTop = 0.16f
     var fieldBottom = 0.70f
     var fieldLeft = 0.06f
     var fieldRight = 0.94f
 
+    private val workWidth = 340
+    var templateHeightFrac = 0.10f
+    var matchThreshold = 0.62f
+
+    private val blacklist = setOf(
+        "bar", "bar-level", "tower-bar", "king-tower-bar",
+        "dagger-duchess-tower-bar", "skeleton-king-bar", "clock",
+        "emote", "text", "elixir", "selected", "evolution-symbol",
+        "ice-spirit-evolution-symbol", "dirt", "blood", "butterfly",
+        "cup", "flower", "grave", "crown-icon", "ribbon", "ruin",
+        "skull", "scoreboard", "snow", "circle", "dagger-duchess-tower-icon",
+        "king-tower-level", "king-tower-ruin"
+    )
+
+    private val priority = setOf(
+        "giant", "golem", "pekka", "mini-pekka", "balloon", "lava-hound",
+        "electro-giant", "royal-giant", "giant-skeleton", "goblin-giant",
+        "elite-barbarian", "mega-knight",
+        "hog-rider", "miner", "ram-rider", "battle-ram", "bandit",
+        "golden-knight", "royal-hog", "mighty-miner", "royal-ghost",
+        "wizard", "musketeer", "archer", "princess", "dart-goblin",
+        "hunter", "magic-archer", "electro-wizard", "ice-wizard",
+        "firecracker", "little-prince",
+        "skeleton", "spear-goblin", "goblin", "bat", "minion",
+        "minion-horde", "goblin-gang", "skeleton-army", "wall-breaker",
+        "fire-spirit", "ice-spirit", "ice-golem", "knight", "valkyrie",
+        "barbarian", "witch", "night-witch", "dark-prince",
+        "cannon", "tesla", "tombstone", "goblin-cage", "inferno-tower",
+        "x-bow", "mortar", "bomb-tower", "furnace", "goblin-hut",
+        "barbarian-hut", "elixir-collector",
+        "graveyard", "prince", "royal-recruit", "bowler", "executioner"
+    )
+
+    init {
+        OpenCVLoader.initLocal()
+        val dir = AssetsExtractor.extractIfNeeded(context)
+        loadTemplates(dir)
+    }
+
+    private fun loadTemplates(root: File) {
+        if (!root.exists()) return
+        val classDirs = root.listFiles()?.filter { it.isDirectory } ?: return
+        for (dir in classDirs) {
+            val cls = dir.name.lowercase()
+            if (cls in blacklist || cls !in priority) continue
+            val pngs = dir.listFiles { f -> f.isFile && f.name.endsWith(".png", true) }
+                ?: continue
+            if (pngs.isEmpty()) continue
+            val file = pngs.minByOrNull { it.length() } ?: continue
+            val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+            val mat = bitmapToGrayMat(bmp)
+            bmp.recycle()
+            templates.add(cls to mat)
+        }
+    }
+
+    private fun bitmapToGrayMat(bitmap: Bitmap): Mat {
+        val rgba = Mat()
+        Utils.bitmapToMat(bitmap, rgba)
+        val gray = Mat()
+        Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+        val alpha = Mat()
+        Core.extractChannel(rgba, alpha, 3)
+        val mask = Mat()
+        Core.inRange(alpha, Scalar(0.0), Scalar(10.0), mask)
+        gray.setTo(Scalar(128.0), mask)
+        rgba.release(); alpha.release(); mask.release()
+        return gray
+    }
+
     fun detect(bitmap: Bitmap): List<DetectedThreat> {
-        val sw = 160
-        val sh = (bitmap.height.toFloat() * sw / bitmap.width).toInt().coerceAtLeast(1)
-        val small = Bitmap.createScaledBitmap(bitmap, sw, sh, false)
+        if (templates.isEmpty()) return emptyList()
 
-        val topY = (fieldTop * sh).toInt()
-        val bottomY = (fieldBottom * sh).toInt()
-        val leftX = (fieldLeft * sw).toInt()
-        val rightX = (fieldRight * sw).toInt()
+        val scale = workWidth.toFloat() / bitmap.width
+        val workH = max(1, (bitmap.height * scale).toInt())
+        val small = Bitmap.createScaledBitmap(bitmap, workWidth, workH, true)
+        val frameMat = Mat()
+        Utils.bitmapToMat(small, frameMat)
+        small.recycle()
+        val gray = Mat()
+        Imgproc.cvtColor(frameMat, gray, Imgproc.COLOR_RGBA2GRAY)
+        frameMat.release()
 
-        val mask = Array(sh) { BooleanArray(sw) }
-        for (y in topY until bottomY) {
-            for (x in leftX until rightX) {
-                val c = small.getPixel(x, y)
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
-                val max = maxOf(r, g, b)
-                val min = minOf(r, g, b)
-                val sat = if (max == 0) 0f else (max - min).toFloat() / max
-                val isGrass = g > r * 1.15f && g > b * 1.1f
-                if (sat > 0.35f && max > 70 && !isGrass) {
-                    mask[y][x] = true
-                }
+        val fw = gray.cols()
+        val fh = gray.rows()
+        val rx = (fieldLeft * fw).toInt()
+        val ry = (fieldTop * fh).toInt()
+        val rw = ((fieldRight - fieldLeft) * fw).toInt().coerceAtLeast(1)
+        val rh = ((fieldBottom - fieldTop) * fh).toInt().coerceAtLeast(1)
+        val roi = gray.submat(ry, ry + rh, rx, rx + rw)
+
+        val targetH = (rh * templateHeightFrac).toInt().coerceAtLeast(12)
+        val dets = mutableListOf<DetectedThreat>()
+
+        for ((name, tpl) in templates) {
+            val scaleT = targetH.toFloat() / tpl.rows()
+            val tw = max(8, (tpl.cols() * scaleT).toInt())
+            val th = targetH
+            if (tw >= rw || th >= rh) continue
+
+            val tplR = Mat()
+            Imgproc.resize(tpl, tplR, org.opencv.core.Size(tw.toDouble(), th.toDouble()))
+            val res = Mat()
+            Imgproc.matchTemplate(roi, tplR, res, Imgproc.TM_CCOEFF_NORMED)
+            tplR.release()
+
+            val peaks = findPeaks(res, matchThreshold)
+            res.release()
+            for (p in peaks) {
+                val absX = rx + p.x
+                val absY = ry + p.y
+                val rect = RectF(
+                    absX.toFloat() / fw,
+                    absY.toFloat() / fh,
+                    (absX + tw).toFloat() / fw,
+                    (absY + th).toFloat() / fh
+                )
+                dets.add(DetectedThreat(name, rect, threatColor(name), p.score))
             }
         }
 
-        val visited = Array(sh) { BooleanArray(sw) }
-        val comps = mutableListOf<Pair<RectF, Int>>()
-        val queue = java.util.ArrayDeque<Pair<Int, Int>>()
+        roi.release()
+        gray.release()
+        return nms(dets, 0.4f)
+    }
 
-        for (y in topY until bottomY) {
-            for (x in leftX until rightX) {
-                if (mask[y][x] && !visited[y][x]) {
-                    queue.clear()
-                    queue.add(x to y)
-                    visited[y][x] = true
-                    var minX = x; var maxX = x; var minY = y; var maxY = y
-                    var count = 0
-                    while (queue.isNotEmpty()) {
-                        val (cx, cy) = queue.removeFirst()
-                        count++
-                        if (cx < minX) minX = cx
-                        if (cx > maxX) maxX = cx
-                        if (cy < minY) minY = cy
-                        if (cy > maxY) maxY = cy
-                        val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-                        for ((dx, dy) in dirs) {
-                            val nx = cx + dx
-                            val ny = cy + dy
-                            if (nx in leftX until rightX && ny in topY until bottomY &&
-                                mask[ny][nx] && !visited[ny][nx]
-                            ) {
-                                visited[ny][nx] = true
-                                queue.add(nx to ny)
-                            }
+    private data class Peak(val x: Int, val y: Int, val score: Float)
+
+    private fun findPeaks(res: Mat, threshold: Float): List<Peak> {
+        val out = mutableListOf<Peak>()
+        val cols = res.cols()
+        val rows = res.rows()
+        if (cols < 3 || rows < 3) return out
+        val data = FloatArray(cols * rows)
+        res.get(0, 0, data)
+
+        for (y in 1 until rows - 1) {
+            for (x in 1 until cols - 1) {
+                val v = data[y * cols + x]
+                if (v < threshold) continue
+                var isMax = true
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        if (data[(y + dy) * cols + (x + dx)] > v) {
+                            isMax = false
+                            break
                         }
                     }
-                    if (count > 25) {
-                        val rect = RectF(
-                            minX.toFloat() / sw,
-                            minY.toFloat() / sh,
-                            maxX.toFloat() / sw,
-                            maxY.toFloat() / sh
-                        )
-                        comps.add(rect to count)
-                    }
+                    if (!isMax) break
                 }
+                if (isMax) out.add(Peak(x, y, v))
             }
         }
-        small.recycle()
+        return out.sortedByDescending { it.score }.take(3)
+    }
 
+    private fun nms(dets: List<DetectedThreat>, iouT: Float): List<DetectedThreat> {
+        val sorted = dets.sortedByDescending { it.score }.toMutableList()
         val result = mutableListOf<DetectedThreat>()
-        for ((rect, count) in comps) {
-            val ratio = rect.width() / rect.height().coerceAtLeast(0.001f)
-            val cls = when {
-                count > 140 -> ThreatClass.TANK
-                count > 90 && ratio in 0.7f..1.4f -> ThreatClass.BUILDING
-                count > 45 -> ThreatClass.RANGED
-                else -> ThreatClass.SWARM
-            }
-            val color = when (cls) {
-                ThreatClass.TANK, ThreatClass.WINCON -> 0xFFFF3B30.toInt()
-                ThreatClass.BUILDING -> 0xFFAF52DE.toInt()
-                ThreatClass.RANGED -> 0xFFFF9500.toInt()
-                ThreatClass.SWARM -> 0xFFFFCC00.toInt()
-            }
-            result.add(DetectedThreat(rect, cls, color))
+        while (sorted.isNotEmpty()) {
+            val best = sorted.removeAt(0)
+            result.add(best)
+            sorted.removeAll { iou(best.rect, it.rect) > iouT }
         }
-        return result.sortedByDescending { it.rect.width() * it.rect.height() }.take(5)
+        return result
+    }
+}
+
+fun iou(a: RectF, b: RectF): Float {
+    val ix1 = max(a.left, b.left)
+    val iy1 = max(a.top, b.top)
+    val ix2 = min(a.right, b.right)
+    val iy2 = min(a.bottom, b.bottom)
+    val iw = max(0f, ix2 - ix1)
+    val ih = max(0f, iy2 - iy1)
+    val inter = iw * ih
+    val ua = a.width() * a.height() + b.width() * b.height() - inter
+    return if (ua <= 0f) 0f else inter / ua
+}
+
+class Tracker {
+    private class Track(
+        val id: Int,
+        val label: String,
+        var rect: RectF,
+        var hits: Int,
+        var missed: Int
+    )
+
+    private val tracks = mutableListOf<Track>()
+    private var nextId = 1
+
+    fun update(dets: List<DetectedThreat>): List<DetectedThreat> {
+        val matched = BooleanArray(tracks.size)
+        val unmatched = mutableListOf<DetectedThreat>()
+
+        for (d in dets) {
+            var bestIdx = -1
+            var bestIou = 0.3f
+            for (i in tracks.indices) {
+                if (matched[i] || tracks[i].label != d.label) continue
+                val v = iou(tracks[i].rect, d.rect)
+                if (v > bestIou) { bestIou = v; bestIdx = i }
+            }
+            if (bestIdx >= 0) {
+                matched[bestIdx] = true
+                tracks[bestIdx].rect = d.rect
+                tracks[bestIdx].hits++
+                tracks[bestIdx].missed = 0
+            } else unmatched.add(d)
+        }
+
+        for (i in tracks.indices) if (!matched[i]) tracks[i].missed++
+        for (d in unmatched) tracks.add(Track(nextId++, d.label, d.rect, 1, 0))
+        tracks.removeAll { it.missed > 8 }
+
+        return tracks.filter { it.hits >= 2 }.map {
+            DetectedThreat(it.label, it.rect, threatColor(it.label), 1f)
+        }
     }
 }
