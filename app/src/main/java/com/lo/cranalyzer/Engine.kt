@@ -3,59 +3,63 @@ package com.lo.cranalyzer
 import android.graphics.PointF
 import android.graphics.RectF
 
-data class DeckCard(val name: String, val roles: Set<String>)
-
 data class Advice(
     val card: String,
-    val placement: PointF,     // нормализованные координаты экрана
+    val placement: PointF,
     val text: String,
     val threatRect: RectF?,
     val color: Int
 )
 
 val DEFAULT_DECK = listOf(
-    DeckCard("Hog Rider", setOf("wincon", "melee")),
-    DeckCard("Musketeer", setOf("ranged", "melee")),
-    DeckCard("Ice Golem", setOf("kite", "tank")),
-    DeckCard("Skeletons", setOf("swarm", "cheap")),
-    DeckCard("Ice Spirit", setOf("swarm", "cycle")),
-    DeckCard("Cannon", setOf("building", "kite")),
-    DeckCard("Fireball", setOf("spell", "splash")),
-    DeckCard("The Log", setOf("spell", "splash"))
+    "hog-rider", "musketeer", "ice-golem", "skeleton",
+    "ice-spirit", "cannon", "fireball", "the-log"
 )
 
-class Engine(private val deck: List<DeckCard>) {
+class Engine(private val deck: List<String> = DEFAULT_DECK) {
 
-    private val counters = mapOf(
-        ThreatClass.TANK to listOf("kite", "building", "tankkiller"),
-        ThreatClass.SWARM to listOf("spell", "splash", "swarm"),
-        ThreatClass.RANGED to listOf("melee", "spell"),
-        ThreatClass.BUILDING to listOf("spell", "tankkiller", "kite"),
-        ThreatClass.WINCON to listOf("building", "kite", "melee")
+    private val counters: Map<String, List<String>> = mapOf(
+        "giant" to listOf("mini-pekka", "inferno-tower", "cannon", "skeleton"),
+        "golem" to listOf("inferno-tower", "mini-pekka", "skeleton", "cannon"),
+        "pekka" to listOf("skeleton", "ice-spirit", "cannon", "knight"),
+        "mini-pekka" to listOf("skeleton", "ice-spirit", "knight", "goblin"),
+        "hog-rider" to listOf("cannon", "skeleton", "ice-spirit", "knight"),
+        "balloon" to listOf("musketeer", "wizard", "inferno-tower", "cannon"),
+        "wizard" to listOf("knight", "valkyrie", "mini-pekka", "fireball"),
+        "musketeer" to listOf("knight", "valkyrie", "mini-pekka", "hog-rider"),
+        "skeleton-army" to listOf("fireball", "the-log", "valkyrie", "wizard"),
+        "goblin-gang" to listOf("the-log", "fireball", "valkyrie", "knight"),
+        "minion-horde" to listOf("arrows", "fireball", "wizard", "musketeer"),
+        "knight" to listOf("skeleton", "goblin-gang", "valkyrie", "mini-pekka"),
+        "valkyrie" to listOf("knight", "mini-pekka", "musketeer", "skeleton"),
+        "cannon" to listOf("hog-rider", "giant", "miner", "fireball"),
+        "inferno-tower" to listOf("hog-rider", "miner", "giant", "earthquake"),
+        "x-bow" to listOf("knight", "mini-pekka", "miner", "hog-rider"),
+        "giant-skeleton" to listOf("mini-pekka", "inferno-tower", "skeleton", "cannon"),
+        "royal-giant" to listOf("mini-pekka", "inferno-tower", "cannon", "knight"),
+        "lava-hound" to listOf("musketeer", "inferno-tower", "wizard", "cannon")
     )
 
     fun analyze(threats: List<DetectedThreat>, field: RectF): List<Advice> {
         val out = mutableListOf<Advice>()
         for (t in threats) {
-            val roles = counters[t.cls] ?: continue
-            val card = deck.firstOrNull { c -> c.roles.any { it in roles } } ?: continue
+            val answers = counters[t.label] ?: continue
+            val card = answers.firstOrNull { it in deck } ?: answers.firstOrNull() ?: continue
             val cx = t.rect.centerX()
-            val placeX = (0.5f + (cx - 0.5f) * 0.35f)
-                .coerceIn(field.left + 0.06f, field.right - 0.06f)
-            val placeY = 0.62f
-            val side = if (cx < 0.5f) "левая" else "правая"
-            val roleName = when (t.cls) {
-                ThreatClass.TANK -> "кайт/контр-танк"
-                ThreatClass.SWARM -> "сплэш"
-                ThreatClass.RANGED -> "ближний бой"
-                ThreatClass.BUILDING -> "снос"
-                ThreatClass.WINCON -> "защита"
+            val lane = if (cx < 0.5f) "левая" else "правая"
+
+            val placeX = if (cx < 0.5f) {
+                field.left + field.width() * 0.25f
+            } else {
+                field.right - field.width() * 0.25f
             }
+            val placeY = field.top + field.height() * 0.72f
+
             out.add(
                 Advice(
-                    card = card.name,
+                    card = card,
                     placement = PointF(placeX, placeY),
-                    text = "${card.name} → $side полоса ($roleName)",
+                    text = "$card → $lane полоса (контр ${t.label})",
                     threatRect = t.rect,
                     color = t.color
                 )
