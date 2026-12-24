@@ -12,7 +12,7 @@ object AssetsExtractor {
 
     private const val MARKER_OK = ".extracted_ok_v4"
     private const val ZIP_URL =
-        "https://github.com/lowsungdizzy-star/CRAnalysis/releases/download/v1/segment.zip"
+        "https://github.com/lowsungdizzy-star/CRAnalysis/releases/download/V1/segment.zip"
 
     @Volatile
     var lastStatus: String = "ожидание"
