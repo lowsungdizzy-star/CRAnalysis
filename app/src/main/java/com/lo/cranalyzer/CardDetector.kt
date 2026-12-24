@@ -44,7 +44,11 @@ class CardDetector(context: Context) {
 
     private var interpreter: Interpreter? = null
     private var labels: List<String> = emptyList()
-    private var inputSize = 320
+
+    private var inputW = 320
+    private var inputH = 320
+    private var channelsLast = true
+
     private var anchors = 0
     private var channelFirst = false
     private var numClasses = 0
@@ -87,13 +91,26 @@ class CardDetector(context: Context) {
 
             val inTensor = interpreter!!.getInputTensor(0)
             val inShape = inTensor.shape()
-            inputSize = inShape[1]
+            if (inShape.size < 4) {
+                modelReady = false
+                lastError = "inShape=${inShape.contentToString()}"
+                return
+            }
+
+            channelsLast = inShape.last() == 3
+            if (channelsLast) {
+                inputH = inShape[1]
+                inputW = inShape[2]
+            } else {
+                inputH = inShape[2]
+                inputW = inShape[3]
+            }
             isFloatInput = inTensor.dataType() == org.tensorflow.lite.DataType.FLOAT32
 
             val outShape = interpreter!!.getOutputTensor(0).shape()
             if (outShape.size < 3) {
                 modelReady = false
-                lastError = "выход не 3D: ${outShape.contentToString()}"
+                lastError = "outShape=${outShape.contentToString()}"
                 return
             }
 
@@ -128,48 +145,65 @@ class CardDetector(context: Context) {
 
         val w = bitmap.width
         val h = bitmap.height
-        val scale = inputSize.toFloat() / max(w, h)
+        val scale = min(inputW.toFloat() / w, inputH.toFloat() / h)
         val newW = (w * scale).toInt().coerceAtLeast(1)
         val newH = (h * scale).toInt().coerceAtLeast(1)
-        val padX = (inputSize - newW) / 2
-        val padY = (inputSize - newH) / 2
+        val padX = (inputW - newW) / 2
+        val padY = (inputH - newH) / 2
 
         val resized = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
-        val canvasBmp = Bitmap.createBitmap(inputSize, inputSize, Bitmap.Config.ARGB_8888)
+        val canvasBmp = Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(canvasBmp)
         canvas.drawColor(Color.BLACK)
         canvas.drawBitmap(resized, padX.toFloat(), padY.toFloat(), Paint(Paint.FILTER_BITMAP_FLAG))
         resized.recycle()
 
-        val pixels = IntArray(inputSize * inputSize)
-        canvasBmp.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+        val pixels = IntArray(inputW * inputH)
+        canvasBmp.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
         canvasBmp.recycle()
 
+        val elements = inputW * inputH * 3
         val inputBuffer: ByteBuffer = if (isFloatInput) {
-            val bb = ByteBuffer.allocateDirect(inputSize * inputSize * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            for (p in pixels) {
-                bb.putFloat(Color.red(p) / 255f)
-                bb.putFloat(Color.green(p) / 255f)
-                bb.putFloat(Color.blue(p) / 255f)
+            val bb = ByteBuffer.allocateDirect(elements * 4).order(ByteOrder.nativeOrder())
+            if (channelsLast) {
+                for (p in pixels) {
+                    bb.putFloat(Color.red(p) / 255f)
+                    bb.putFloat(Color.green(p) / 255f)
+                    bb.putFloat(Color.blue(p) / 255f)
+                }
+            } else {
+                for (p in pixels) bb.putFloat(Color.red(p) / 255f)
+                for (p in pixels) bb.putFloat(Color.green(p) / 255f)
+                for (p in pixels) bb.putFloat(Color.blue(p) / 255f)
             }
             bb.rewind()
             bb
         } else {
-            val bb = ByteBuffer.allocateDirect(inputSize * inputSize * 3)
-                .order(ByteOrder.nativeOrder())
-            for (p in pixels) {
-                bb.put(Color.red(p).toByte())
-                bb.put(Color.green(p).toByte())
-                bb.put(Color.blue(p).toByte())
+            val bb = ByteBuffer.allocateDirect(elements).order(ByteOrder.nativeOrder())
+            if (channelsLast) {
+                for (p in pixels) {
+                    bb.put(Color.red(p).toByte())
+                    bb.put(Color.green(p).toByte())
+                    bb.put(Color.blue(p).toByte())
+                }
+            } else {
+                for (p in pixels) bb.put(Color.red(p).toByte())
+                for (p in pixels) bb.put(Color.green(p).toByte())
+                for (p in pixels) bb.put(Color.blue(p).toByte())
             }
             bb.rewind()
             bb
         }
 
-        val outBuffer = ByteBuffer.allocateDirect(outFloats.size * 4)
-            .order(ByteOrder.nativeOrder())
-        interp.run(inputBuffer, outBuffer)
+        val outBuffer = ByteBuffer.allocateDirect(outFloats.size * 4).order(ByteOrder.nativeOrder())
+        try {
+            interp.run(inputBuffer, outBuffer)
+        } catch (t: Throwable) {
+            throw IllegalStateException(
+                "run:${t.message?.take(50)} in=${inputW}x${inputH} cf=$channelsLast dt=${interpreter!!.getInputTensor(0).dataType()}",
+                t
+            )
+        }
         outBuffer.rewind()
         outBuffer.asFloatBuffer().get(outFloats)
 
