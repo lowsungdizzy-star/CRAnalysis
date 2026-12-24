@@ -60,42 +60,41 @@ class CardDetector(context: Context) {
     init {
         try {
             val (modelFile, labelsFile) = AssetsExtractor.ensureFiles(context)
-            if (!modelFile.exists() || !labelsFile.exists()) {
+            if (modelFile.exists() && labelsFile.exists()) {
+                val modelBytes = modelFile.readBytes()
+                val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
+                    .order(ByteOrder.nativeOrder())
+                    .put(modelBytes)
+                modelBuffer.rewind()
+
+                interpreter = Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
+
+                labels = labelsFile.readLines(Charsets.UTF_8)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                numClasses = labels.size
+
+                val inTensor = interpreter!!.getInputTensor(0)
+                val inShape = inTensor.shape()
+                inputSize = inShape[1]
+                isFloatInput = inTensor.dataType() == org.tensorflow.lite.DataType.FLOAT32
+
+                val outShape = interpreter!!.getOutputTensor(0).shape()
+                val n = 4 + numClasses
+                val d1 = outShape[1]
+                val d2 = outShape[2]
+                channelFirst = d1 == n && d2 != n
+                anchors = when {
+                    channelFirst -> d2
+                    d2 == n -> d1
+                    else -> 0
+                }
+                outFloats = FloatArray(outShape.fold(1) { a, b -> a * b })
+
+                modelReady = labels.isNotEmpty() && anchors > 0
+            } else {
                 modelReady = false
-                return
             }
-
-            val modelBytes = modelFile.readBytes()
-            val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
-                .order(ByteOrder.nativeOrder())
-                .put(modelBytes)
-            modelBuffer.rewind()
-
-            interpreter = Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
-
-            labels = labelsFile.readLines(Charsets.UTF_8)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            numClasses = labels.size
-
-            val inTensor = interpreter!!.getInputTensor(0)
-            val inShape = inTensor.shape()
-            inputSize = inShape[1]
-            isFloatInput = inTensor.dataType() == org.tensorflow.lite.DataType.FLOAT32
-
-            val outShape = interpreter!!.getOutputTensor(0).shape()
-            val n = 4 + numClasses
-            val d1 = outShape[1]
-            val d2 = outShape[2]
-            channelFirst = d1 == n && d2 != n
-            anchors = when {
-                channelFirst -> d2
-                d2 == n -> d1
-                else -> 0
-            }
-            outFloats = FloatArray(outShape.fold(1) { a, b -> a * b })
-
-            modelReady = labels.isNotEmpty() && anchors > 0
         } catch (_: Exception) {
             modelReady = false
         }
