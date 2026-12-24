@@ -32,6 +32,14 @@ class OverlayView(context: Context) : View(context) {
             invalidate()
         }
 
+    var status: String = ""
+        set(value) {
+            if (value != field) {
+                field = value
+                invalidate()
+            }
+        }
+
     private var pulse = 0f
     private var arrowProgress = 0f
 
@@ -81,6 +89,13 @@ class OverlayView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
+    private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFEB3B.toInt()
+        textSize = 30f
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        setShadowLayer(8f, 0f, 0f, 0xCC000000.toInt())
+    }
+
     init {
         setLayerType(LAYER_TYPE_SOFTWARE, null)
         pulseAnim.start()
@@ -91,6 +106,11 @@ class OverlayView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0 || h <= 0) return
+
+        // 0. Диагностика
+        if (status.isNotEmpty()) {
+            canvas.drawText(status, 30f, 48f, statusPaint)
+        }
 
         // 1. Контуры угроз
         for (t in threats) {
