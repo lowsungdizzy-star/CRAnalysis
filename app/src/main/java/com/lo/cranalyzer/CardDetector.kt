@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import org.tensorflow.lite.Interpreter
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
@@ -55,48 +54,67 @@ class CardDetector(context: Context) {
     var modelReady: Boolean = false
         private set
 
+    var lastError: String = ""
+        private set
+
     var confThreshold = 0.35f
 
     init {
         try {
             val (modelFile, labelsFile) = AssetsExtractor.ensureFiles(context)
-            if (modelFile.exists() && labelsFile.exists()) {
-                val modelBytes = modelFile.readBytes()
-                val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
-                    .order(ByteOrder.nativeOrder())
-                    .put(modelBytes)
-                modelBuffer.rewind()
-
-                interpreter = Interpreter(modelBuffer, Interpreter.Options().setNumThreads(4))
-
-                labels = labelsFile.readLines(Charsets.UTF_8)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                numClasses = labels.size
-
-                val inTensor = interpreter!!.getInputTensor(0)
-                val inShape = inTensor.shape()
-                inputSize = inShape[1]
-                isFloatInput = inTensor.dataType() == org.tensorflow.lite.DataType.FLOAT32
-
-                val outShape = interpreter!!.getOutputTensor(0).shape()
-                val n = 4 + numClasses
-                val d1 = outShape[1]
-                val d2 = outShape[2]
-                channelFirst = d1 == n && d2 != n
-                anchors = when {
-                    channelFirst -> d2
-                    d2 == n -> d1
-                    else -> 0
-                }
-                outFloats = FloatArray(outShape.fold(1) { a, b -> a * b })
-
-                modelReady = labels.isNotEmpty() && anchors > 0
-            } else {
+            if (!modelFile.exists() || !labelsFile.exists()) {
                 modelReady = false
+                lastError = "файлы не скачаны: ${AssetsExtractor.lastStatus}"
+                return
             }
-        } catch (_: Exception) {
+
+            val modelBytes = modelFile.readBytes()
+            val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
+                .order(ByteOrder.nativeOrder())
+                .put(modelBytes)
+            modelBuffer.rewind()
+
+            interpreter = Interpreter(modelBuffer, Interpreter.Options().setNumThreads(2))
+
+            labels = labelsFile.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            numClasses = labels.size
+
+            val inTensor = interpreter!!.getInputTensor(0)
+            val inShape = inTensor.shape()
+            inputSize = inShape[1]
+            isFloatInput = inTensor.dataType() == org.tensorflow.lite.DataType.FLOAT32
+
+            val outShape = interpreter!!.getOutputTensor(0).shape()
+            if (outShape.size < 3) {
+                modelReady = false
+                lastError = "выход не 3D: ${outShape.contentToString()}"
+                return
+            }
+
+            val n = 4 + numClasses
+            val d1 = outShape[1]
+            val d2 = outShape[2]
+            channelFirst = d1 == n && d2 != n
+            anchors = when {
+                channelFirst -> d2
+                d2 == n -> d1
+                else -> 0
+            }
+            outFloats = FloatArray(outShape.fold(1) { a, b -> a * b })
+
+            if (labels.isEmpty() || anchors == 0) {
+                modelReady = false
+                lastError = "shape=${outShape.contentToString()} labels=$numClasses n=$n"
+                return
+            }
+
+            modelReady = true
+            lastError = "ok"
+        } catch (t: Throwable) {
             modelReady = false
+            lastError = "tflite:${t.javaClass.simpleName}:${t.message?.take(60)}"
         }
     }
 
