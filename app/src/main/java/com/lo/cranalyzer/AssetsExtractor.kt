@@ -2,92 +2,44 @@ package com.lo.cranalyzer
 
 import android.content.Context
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 
 object AssetsExtractor {
 
-    private const val MARKER_OK = ".extracted_ok_v4"
-    private const val ZIP_URL =
-        "https://github.com/lowsungdizzy-star/CRAnalysis/releases/download/V1/segment.zip"
+    private const val BASE_URL =
+        "https://github.com/lowsungdizzy-star/CRAnalysis/releases/download/V3"
 
     @Volatile
     var lastStatus: String = "ожидание"
         private set
 
-    fun extractIfNeeded(context: Context): File {
-        val outDir = File(context.filesDir, "templates")
-        val okMarker = File(outDir, MARKER_OK)
-        if (okMarker.exists()) {
-            lastStatus = "готово (кэш)"
-            return outDir
-        }
+    fun ensureFiles(context: Context): Pair<File, File> {
+        val dir = File(context.filesDir, "model")
+        dir.mkdirs()
 
-        if (outDir.exists()) outDir.deleteRecursively()
-        outDir.mkdirs()
+        val modelFile = File(dir, "cr_detector.tflite")
+        val labelsFile = File(dir, "labels.txt")
 
-        val zipFile = File(context.filesDir, "segment.zip")
-        val haveZip = if (zipFile.exists() && zipFile.length() > 1_000_000L) {
-            true
-        } else {
-            lastStatus = "скачивание…"
-            val ok = download(ZIP_URL, zipFile)
-            if (!ok) {
-                lastStatus = if (lastStatus == "скачивание…") "ошибка сети/доступа" else lastStatus
-                return outDir
+        if (!modelFile.exists() || modelFile.length() < 100_000L) {
+            lastStatus = "скачивание модели…"
+            if (!download("$BASE_URL/cr_detector.tflite", modelFile)) {
+                lastStatus = if (lastStatus == "скачивание модели…") "ошибка сети модели" else lastStatus
             }
-            true
         }
 
-        if (!haveZip) return outDir
-
-        lastStatus = "распаковка…"
-        var count = 0
-        try {
-            FileInputStream(zipFile).use { fis ->
-                ZipInputStream(fis).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
-                        if (!entry.isDirectory && name.endsWith(".png", true)) {
-                            val parts = name.split("/").filter { it.isNotEmpty() }
-                            val idx = parts.indexOfFirst { it.equals("segment", true) }
-                            val cls: String?
-                            val fileName: String
-                            if (idx >= 0 && parts.size >= idx + 3) {
-                                cls = parts[idx + 1]
-                                fileName = parts.last()
-                            } else if (parts.size >= 2) {
-                                cls = parts[parts.size - 2]
-                                fileName = parts.last()
-                            } else {
-                                cls = null
-                                fileName = name
-                            }
-                            if (cls != null) {
-                                val dir = File(outDir, cls)
-                                dir.mkdirs()
-                                val target = File(dir, fileName)
-                                if (!target.exists()) {
-                                    target.outputStream().use { out -> zis.copyTo(out) }
-                                    count++
-                                }
-                            }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
-                    }
-                }
+        if (!labelsFile.exists() || labelsFile.length() < 10L) {
+            lastStatus = "скачивание labels…"
+            if (!download("$BASE_URL/labels.txt", labelsFile)) {
+                lastStatus = if (lastStatus == "скачивание labels…") "ошибка сети labels" else lastStatus
             }
-            okMarker.writeText("ok:$count")
-            lastStatus = "распаковано: $count"
-        } catch (e: Exception) {
-            lastStatus = "ошибка распаковки: ${e.javaClass.simpleName}"
         }
-        return outDir
+
+        if (modelFile.exists() && labelsFile.exists()) {
+            lastStatus = "файлы готовы"
+        }
+        return modelFile to labelsFile
     }
 
     private fun download(urlStr: String, dest: File): Boolean {
@@ -113,7 +65,7 @@ object AssetsExtractor {
                         FileOutputStream(dest).use { out -> input.copyTo(out) }
                     }
                     conn.disconnect()
-                    return dest.length() > 1_000_000L
+                    return dest.length() > 100L
                 } else {
                     lastStatus = "HTTP $code"
                     conn.disconnect()
