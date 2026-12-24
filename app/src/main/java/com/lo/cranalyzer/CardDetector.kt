@@ -46,6 +46,8 @@ class CardDetector(context: Context) {
 
     private val templates = mutableListOf<Pair<String, Mat>>()
 
+    val templateCount: Int get() = templates.size
+
     var fieldTop = 0.16f
     var fieldBottom = 0.70f
     var fieldLeft = 0.06f
