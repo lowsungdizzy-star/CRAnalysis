@@ -63,11 +63,15 @@ class OverlayService : Service() {
                 val d = CardDetector(applicationContext)
                 detector = d
                 handler.post {
-                    overlayView.status = if (d.modelReady) "Модель готова" else "Модель не загрузилась"
+                    overlayView.status = if (d.modelReady) {
+                        "Модель готова"
+                    } else {
+                        "Модель не загрузилась: ${d.lastError}"
+                    }
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 handler.post {
-                    overlayView.status = "Ошибка: ${e.javaClass.simpleName}"
+                    overlayView.status = "Ошибка: ${t.javaClass.simpleName}:${t.message?.take(40)}"
                 }
             }
         }.start()
@@ -80,10 +84,14 @@ class OverlayService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(1, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(1, notif)
+            }
+        } catch (t: Throwable) {
+            overlayView.status = "foreground err: ${t.javaClass.simpleName}"
         }
     }
 
@@ -98,11 +106,18 @@ class OverlayService : Service() {
                     val dm = DisplayMetrics()
                     @Suppress("DEPRECATION")
                     windowManager.defaultDisplay.getRealMetrics(dm)
+
+                    // половинное разрешение — меньше памяти и быстрее
+                    val capW = (dm.widthPixels / 2).coerceAtLeast(360)
+                    val capH = (dm.heightPixels / 2).coerceAtLeast(640)
+                    val capDpi = (dm.densityDpi / 2).coerceAtLeast(120)
+
                     capture = ScreenCapture(
-                        projection!!, dm.widthPixels, dm.heightPixels, dm.densityDpi
+                        projection!!, capW, capH, capDpi
                     ).also { it.start() }
                     handler.post(tick)
-                } catch (_: Exception) {
+                } catch (t: Throwable) {
+                    overlayView.status = "capture err: ${t.javaClass.simpleName}"
                 }
             }
         }
@@ -110,22 +125,26 @@ class OverlayService : Service() {
     }
 
     private fun analyzeFrame() {
-        val d = detector ?: run {
-            overlayView.status = "Детектор не готов"
-            return
+        try {
+            val d = detector ?: run {
+                overlayView.status = "Детектор не готов"
+                return
+            }
+            if (!d.modelReady) {
+                overlayView.status = "Модель не загрузилась: ${d.lastError}"
+                return
+            }
+            val bmp = capture?.latest() ?: return
+            val raw = d.detect(bmp)
+            val enemy = raw.filter { it.rect.centerY() < 0.60f }
+            val tracked = tracker.update(enemy)
+            val advices = engine.analyze(tracked, field)
+            overlayView.threats = tracked
+            overlayView.advice = advices.firstOrNull()
+            overlayView.status = "Найдено: ${tracked.size}"
+        } catch (t: Throwable) {
+            overlayView.status = "detect err: ${t.javaClass.simpleName}:${t.message?.take(40)}"
         }
-        if (!d.modelReady) {
-            overlayView.status = "Модель не загрузилась"
-            return
-        }
-        val bmp = capture?.latest() ?: return
-        val raw = d.detect(bmp)
-        val enemy = raw.filter { it.rect.centerY() < 0.60f }
-        val tracked = tracker.update(enemy)
-        val advices = engine.analyze(tracked, field)
-        overlayView.threats = tracked
-        overlayView.advice = advices.firstOrNull()
-        overlayView.status = "Найдено: ${tracked.size}"
     }
 
     override fun onDestroy() {
