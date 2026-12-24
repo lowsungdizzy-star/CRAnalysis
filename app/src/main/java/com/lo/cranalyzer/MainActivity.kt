@@ -91,8 +91,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        EngineRev.play(1000)
-
         if (!Settings.canDrawOverlays(this)) {
             startActivityForResult(
                 Intent(
