@@ -31,6 +31,8 @@ class OverlayService : Service() {
     private val engine = Engine()
     private val handler = Handler(Looper.getMainLooper())
 
+    private val field = RectF(0.06f, 0.16f, 0.94f, 0.70f)
+
     private val tick = object : Runnable {
         override fun run() {
             analyzeFrame()
@@ -61,11 +63,11 @@ class OverlayService : Service() {
                 val d = CardDetector(applicationContext)
                 detector = d
                 handler.post {
-                    overlayView.status = "Шаблонов: ${d.templateCount} | ${AssetsExtractor.lastStatus}"
+                    overlayView.status = if (d.modelReady) "Модель готова" else "Модель не загрузилась"
                 }
             } catch (e: Exception) {
                 handler.post {
-                    overlayView.status = "Ошибка детектора: ${e.javaClass.simpleName}"
+                    overlayView.status = "Ошибка: ${e.javaClass.simpleName}"
                 }
             }
         }.start()
@@ -109,19 +111,21 @@ class OverlayService : Service() {
 
     private fun analyzeFrame() {
         val d = detector ?: run {
-            overlayView.status = "Детектор не готов | ${AssetsExtractor.lastStatus}"
+            overlayView.status = "Детектор не готов"
+            return
+        }
+        if (!d.modelReady) {
+            overlayView.status = "Модель не загрузилась"
             return
         }
         val bmp = capture?.latest() ?: return
         val raw = d.detect(bmp)
-        val tracked = tracker.update(raw)
-        val field = RectF(d.fieldLeft, d.fieldTop, d.fieldRight, d.fieldBottom)
+        val enemy = raw.filter { it.rect.centerY() < 0.60f }
+        val tracked = tracker.update(enemy)
         val advices = engine.analyze(tracked, field)
         overlayView.threats = tracked
         overlayView.advice = advices.firstOrNull()
-        if (tracked.isNotEmpty()) {
-            overlayView.status = "Шаблонов: ${d.templateCount} | найдено: ${tracked.size}"
-        }
+        overlayView.status = "Найдено: ${tracked.size}"
     }
 
     override fun onDestroy() {
