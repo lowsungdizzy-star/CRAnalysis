@@ -60,6 +60,10 @@ class CardDetector(context: Context) {
     var confThreshold = 0.35f
 
     init {
+        loadModel(context)
+    }
+
+    private fun loadModel(context: Context) {
         try {
             val (modelFile, labelsFile) = AssetsExtractor.ensureFiles(context)
             if (!modelFile.exists() || !labelsFile.exists()) {
