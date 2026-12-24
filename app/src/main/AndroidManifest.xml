@@ -13,7 +13,9 @@
 
     <application
         android:label="CR Analyzer"
+        android:largeHeap="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
+
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -22,9 +24,11 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+
         <service
             android:name=".OverlayService"
             android:foregroundServiceType="mediaProjection"
             android:exported="false"/>
+
     </application>
 </manifest>
