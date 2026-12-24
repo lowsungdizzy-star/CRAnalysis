@@ -54,11 +54,19 @@ class OverlayService : Service() {
         )
         windowManager.addView(overlayView, params)
 
+        overlayView.status = "запуск…"
+
         Thread {
             try {
-                detector = CardDetector(applicationContext)
-            } catch (_: Exception) {
-                detector = null
+                val d = CardDetector(applicationContext)
+                detector = d
+                handler.post {
+                    overlayView.status = "Шаблонов: ${d.templateCount} | ${AssetsExtractor.lastStatus}"
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    overlayView.status = "Ошибка детектора: ${e.javaClass.simpleName}"
+                }
             }
         }.start()
 
@@ -100,7 +108,10 @@ class OverlayService : Service() {
     }
 
     private fun analyzeFrame() {
-        val d = detector ?: return
+        val d = detector ?: run {
+            overlayView.status = "Детектор не готов | ${AssetsExtractor.lastStatus}"
+            return
+        }
         val bmp = capture?.latest() ?: return
         val raw = d.detect(bmp)
         val tracked = tracker.update(raw)
@@ -108,6 +119,9 @@ class OverlayService : Service() {
         val advices = engine.analyze(tracked, field)
         overlayView.threats = tracked
         overlayView.advice = advices.firstOrNull()
+        if (tracked.isNotEmpty()) {
+            overlayView.status = "Шаблонов: ${d.templateCount} | найдено: ${tracked.size}"
+        }
     }
 
     override fun onDestroy() {
