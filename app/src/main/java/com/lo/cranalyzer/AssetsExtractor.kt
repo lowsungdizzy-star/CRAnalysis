@@ -10,26 +10,42 @@ import java.util.zip.ZipInputStream
 
 object AssetsExtractor {
 
-    private const val MARKER = ".extracted_v3"
+    private const val MARKER_OK = ".extracted_ok_v4"
     private const val ZIP_URL =
         "https://github.com/lowsungdizzy-star/CRAnalysis/releases/download/v1/segment.zip"
 
+    @Volatile
+    var lastStatus: String = "ожидание"
+        private set
+
     fun extractIfNeeded(context: Context): File {
         val outDir = File(context.filesDir, "templates")
-        val marker = File(outDir, MARKER)
-        if (marker.exists()) return outDir
+        val okMarker = File(outDir, MARKER_OK)
+        if (okMarker.exists()) {
+            lastStatus = "готово (кэш)"
+            return outDir
+        }
 
         if (outDir.exists()) outDir.deleteRecursively()
         outDir.mkdirs()
 
         val zipFile = File(context.filesDir, "segment.zip")
-        val ok = if (zipFile.exists() && zipFile.length() > 1_000_000L) {
+        val haveZip = if (zipFile.exists() && zipFile.length() > 1_000_000L) {
             true
         } else {
-            download(ZIP_URL, zipFile)
+            lastStatus = "скачивание…"
+            val ok = download(ZIP_URL, zipFile)
+            if (!ok) {
+                lastStatus = if (lastStatus == "скачивание…") "ошибка сети/доступа" else lastStatus
+                return outDir
+            }
+            true
         }
-        if (!ok) return outDir
 
+        if (!haveZip) return outDir
+
+        lastStatus = "распаковка…"
+        var count = 0
         try {
             FileInputStream(zipFile).use { fis ->
                 ZipInputStream(fis).use { zis ->
@@ -57,6 +73,7 @@ object AssetsExtractor {
                                 val target = File(dir, fileName)
                                 if (!target.exists()) {
                                     target.outputStream().use { out -> zis.copyTo(out) }
+                                    count++
                                 }
                             }
                         }
@@ -65,9 +82,10 @@ object AssetsExtractor {
                     }
                 }
             }
-            marker.writeText("ok")
-        } catch (_: Exception) {
-            try { marker.writeText("err") } catch (_: Exception) {}
+            okMarker.writeText("ok:$count")
+            lastStatus = "распаковано: $count"
+        } catch (e: Exception) {
+            lastStatus = "ошибка распаковки: ${e.javaClass.simpleName}"
         }
         return outDir
     }
@@ -97,12 +115,14 @@ object AssetsExtractor {
                     conn.disconnect()
                     return dest.length() > 1_000_000L
                 } else {
+                    lastStatus = "HTTP $code"
                     conn.disconnect()
                     return false
                 }
             }
             false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastStatus = "сеть: ${e.javaClass.simpleName}"
             try { conn?.disconnect() } catch (_: Exception) {}
             false
         }
